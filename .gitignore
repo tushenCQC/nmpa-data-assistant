@@ -1,0 +1,7 @@
+.env
+.env.*
+*.local.json
+*.csv
+*.xlsx
+*.log
+*.zip

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "药监局数据助手",
+  "version": "1.1.0",
+  "description": "在国家药品监督管理局数据查询页面中，一键搜索、采集产品名称和生产单位并导出 CSV。",
+  "permissions": ["storage", "downloads"],
+  "host_permissions": ["https://datasearch.nmpa.gov.cn/datasearch/search-result.html*"],
+  "content_scripts": [
+    {
+      "matches": ["https://datasearch.nmpa.gov.cn/datasearch/search-result.html*"],
+      "js": ["content.js"],
+      "css": ["style.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}
