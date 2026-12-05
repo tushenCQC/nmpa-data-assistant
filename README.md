@@ -2,6 +2,24 @@
 
 [中文](#中文) · [English](#english)
 
+## 下载 / Download
+
+**Microsoft Edge · ZIP**
+
+[下载 v1.1.0 扩展 ZIP / Download the v1.1.0 extension ZIP](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.0/nmpa-data-assistant-v1.1.0-edge.zip) · [发布说明 / Release notes](https://github.com/tushenCQC/nmpa-data-assistant/releases/tag/v1.1.0)
+
+解压后，在 Edge 的扩展管理页选择「加载解压缩的扩展」。 Unzip the file and choose **Load unpacked** on the Edge extensions page.
+
+## 运行截图 / Screenshots
+
+![采集完成并导出 CSV / Collection complete and CSV exported](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.0/nmpa-03-exported.png)
+
+| 待采集 / Ready to collect | 采集中 / Collecting |
+| --- | --- |
+| ![药品结果页和助手面板 / Drug results and assistant panel](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.0/nmpa-01-ready.png) | ![正在逐页采集 / Collecting results page by page](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.0/nmpa-02-collecting.png) |
+
+截图使用演示数据。 Screenshots use demonstration data.
+
 ## 中文
 
 这是一个 Microsoft Edge 扩展，适用于国家药品监督管理局（NMPA）的药品数据查询页面。它在页面上添加一个操作面板，可以搜索药品、逐页读取结果，并将产品名称和生产单位导出为 CSV。
@@ -33,3 +51,11 @@ This Microsoft Edge extension adds a panel to the National Medical Products Admi
 The extension uses the site's search and pagination controls and saves progress after each page. It stores results and cleanup preferences in local browser extension storage. By default, it clears the task cache after initiating a CSV download. Manual cleanup is also available. Changes to the NMPA page layout may require an extension update.
 
 The source code is available under the [MIT License](LICENSE).
+
+## 源码导读 / Source guide
+
+- 扩展入口、匹配页面和权限。 Extension entry point, page matching, and permissions. [manifest.json](manifest.json)
+- 搜索面板、翻页采集和本地任务缓存。 Search panel, pagination, and task storage. [content.js](content.js)
+- 将 CSV 交给 Edge 下载。 Hands the CSV to Edge for download. [background.js](background.js)
+
+工具可直接读取纯文本索引，查找说明、安装包和源码入口。 Tools can read the plain-text index for documentation, downloads, and source files. [llms.txt](https://raw.githubusercontent.com/tushenCQC/nmpa-data-assistant/main/llms.txt)
