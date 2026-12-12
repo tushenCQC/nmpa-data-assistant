@@ -2,13 +2,13 @@
 
 > Microsoft Edge Manifest V3 extension for reading China's National Medical Products Administration drug search results and exporting product names and manufacturers to CSV. 药监局药品查询结果采集与生产单位导出。
 
-Load the unpacked extension in Microsoft Edge. It operates on the NMPA drug search results page and keeps collection progress in local browser storage. The CSV columns are 产品名称 (product name) and 生产单位 (manufacturer).
+Load the unpacked extension in Microsoft Edge. It operates on the NMPA drug search results page and keeps collection progress in local browser storage. Resuming rechecks saved pages. Automatic cleanup waits for a completed Edge download. The CSV columns are 产品名称 (product name) and 生产单位 (manufacturer).
 
 ## Documentation and download
 
 - [Bilingual README with installation, usage, and screenshots](https://raw.githubusercontent.com/tushenCQC/nmpa-data-assistant/main/README.md)
 - [GitHub Releases](https://github.com/tushenCQC/nmpa-data-assistant/releases)
-- [v1.1.0 ZIP for Microsoft Edge](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.0/nmpa-data-assistant-v1.1.0-edge.zip)
+- [v1.1.1 ZIP for Microsoft Edge](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.1/nmpa-data-assistant-v1.1.1-edge.zip)
 
 ## Source
 

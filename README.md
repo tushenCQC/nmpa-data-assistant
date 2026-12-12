@@ -6,17 +6,17 @@
 
 **Microsoft Edge · ZIP**
 
-[下载 v1.1.0 扩展 ZIP / Download the v1.1.0 extension ZIP](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.0/nmpa-data-assistant-v1.1.0-edge.zip) · [发布说明 / Release notes](https://github.com/tushenCQC/nmpa-data-assistant/releases/tag/v1.1.0)
+[下载 v1.1.1 扩展 ZIP / Download the v1.1.1 extension ZIP](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.1/nmpa-data-assistant-v1.1.1-edge.zip) · [发布说明 / Release notes](https://github.com/tushenCQC/nmpa-data-assistant/releases/tag/v1.1.1)
 
 解压后，在 Edge 的扩展管理页选择「加载解压缩的扩展」。 Unzip the file and choose **Load unpacked** on the Edge extensions page.
 
 ## 运行截图 / Screenshots
 
-![采集完成并导出 CSV / Collection complete and CSV exported](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.0/nmpa-03-exported.png)
+![采集完成并导出 CSV / Collection complete and CSV exported](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.1/nmpa-03-exported.png)
 
 | 待采集 / Ready to collect | 采集中 / Collecting |
 | --- | --- |
-| ![药品结果页和助手面板 / Drug results and assistant panel](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.0/nmpa-01-ready.png) | ![正在逐页采集 / Collecting results page by page](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.0/nmpa-02-collecting.png) |
+| ![药品结果页和助手面板 / Drug results and assistant panel](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.1/nmpa-01-ready.png) | ![正在逐页采集 / Collecting results page by page](https://github.com/tushenCQC/nmpa-data-assistant/releases/download/v1.1.1/nmpa-02-collecting.png) |
 
 截图使用演示数据。 Screenshots use demonstration data.
 
@@ -26,13 +26,19 @@
 
 ### 安装和使用
 
-1. 下载并解压本仓库。在 Edge 地址栏打开 `edge://extensions`，开启「开发人员模式」。
+1. 下载并解压上面的扩展 ZIP。在 Edge 地址栏打开 `edge://extensions`，开启「开发人员模式」。
 2. 点击「加载解压缩的扩展」，选择含有 `manifest.json` 的文件夹。
 3. 打开药监局数据查询的药品结果页。扩展加载前页面已经打开时，刷新一次。[国家药监局数据查询](https://datasearch.nmpa.gov.cn/)
 4. 在助手的搜索框输入药品名称并回车。出现结果后，点击「一键全流程开始」。也可以用「检查当前页」「开始 / 继续」「暂停」分步操作。
 5. 完成后打开下载的 UTF-8 CSV。列名为「产品名称」和「生产单位」。
 
-扩展通过网页的搜索和翻页按钮读取结果，逐页保存进度。查询结果和清理设置保存在浏览器本地扩展存储。默认在发起 CSV 下载后清理任务缓存，也可以选择手动清理。药监局网页布局变动时，读取功能可能需要更新。
+### 中断后继续
+
+重新打开同一查询，点击「读取已保存」和「开始 / 继续」。扩展会逐页核对先前采集的内容，再继续采集。「一键全流程开始」会开启新任务。如果查询结果发生变化，请先导出已保存的数据。
+
+扩展把进度保存在浏览器本地。暂停时导出部分数据会保留进度。默认在采集全部完成且 Edge 确认 CSV 下载成功后清理缓存。取消下载、下载失败或长时间未收到确认时，可以点击「导出 CSV」重试。选择「保留，手动清除」可在导出后继续保留数据。
+
+更新已经加载的扩展时，把新版文件放回原目录，在 `edge://extensions` 点击「重新加载」，再刷新药品结果页。
 
 源码采用 [MIT 许可证](LICENSE)。
 
@@ -42,13 +48,19 @@ This Microsoft Edge extension adds a panel to the National Medical Products Admi
 
 ### Install and use
 
-1. Download and unzip this repository. In Edge, open `edge://extensions` and turn on **Developer mode**.
+1. Download the extension ZIP above and unzip it. In Edge, open `edge://extensions` and turn on **Developer mode**.
 2. Select **Load unpacked** and choose the folder containing `manifest.json`.
 3. Open the NMPA drug search results page. Refresh it if it was open before you loaded the extension. [NMPA Data Search](https://datasearch.nmpa.gov.cn/)
 4. Enter a medicine name in the assistant's search box and press Enter. Once results appear, click **一键全流程开始** (Run all). You can also inspect the current page, start or resume collection, and pause it from the panel.
 5. Open the downloaded UTF-8 CSV. Its two columns are product name and manufacturer.
 
-The extension uses the site's search and pagination controls and saves progress after each page. It stores results and cleanup preferences in local browser extension storage. By default, it clears the task cache after initiating a CSV download. Manual cleanup is also available. Changes to the NMPA page layout may require an extension update.
+### Resume an interrupted task
+
+Open the same query, click **读取已保存** (Load saved results), then **开始 / 继续** (Start or resume). The extension checks the pages already collected before moving on. **一键全流程开始** (Run all) starts a new task. If the results have changed, export the saved rows first.
+
+Progress is stored locally in the browser. Exporting partial results while paused keeps the checkpoint. By default, the extension clears the cache once all pages have been collected and Edge confirms the CSV download finished. If the download is canceled, fails, or times out, use **导出 CSV** (Export CSV) to try again. Choose manual cleanup to keep the data after export.
+
+To update an unpacked installation, replace the files in the original folder, click **Reload** in `edge://extensions`, and refresh the results page.
 
 The source code is available under the [MIT License](LICENSE).
 

@@ -5,20 +5,61 @@
   const STORE_DATA = 'nmpa_helper_result_v2';
   const STORE_META = 'nmpa_helper_meta_v2';
   const STORE_PREF = 'nmpa_helper_pref_v2';
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
-
   const state = {
+    busy: false,
     running: false,
     paused: false,
+    stop: null,
+    wake: null,
+    meta: null,
+    unconfirmedSignature: null,
     result: [],
     pageSignatures: new Set(),
-    lastSignature: '',
-    total: 0,
-    totalPages: 0,
-    pageSize: 10,
-    currentTarget: 1,
     cleanupMode: 'auto'
   };
+
+  async function sleep(ms) {
+    do {
+      if (state.stop) throw new Error('任务已停止');
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, ms);
+        state.wake = () => { clearTimeout(timer); resolve(); };
+      });
+      state.wake = null;
+      ms = 500;
+    } while (state.paused);
+    if (state.stop) throw new Error('任务已停止');
+  }
+
+  // Never let a cleared or paused loop race the next command.
+  async function runAction(action) {
+    if (state.busy) {
+      if (state.running && !state.stop) {
+        if (action === startHarvest && state.paused) {
+          state.paused = false;
+          status('继续采集');
+        } else if (action === clearTask || (action === exportCSV && state.paused)) {
+          state.stop = action;
+          state.wake?.();
+        }
+      }
+      return;
+    }
+    state.busy = true;
+    try {
+      await action();
+    } catch (err) {
+      if (!state.stop) {
+        status('操作停止：' + err.message);
+        recordInfo('操作停止，请检查任务', 'error');
+      }
+    } finally {
+      const next = state.stop;
+      state.stop = null;
+      state.running = state.paused = state.busy = false;
+      if (next) await runAction(next);
+    }
+  }
 
   function el(tag, attrs = {}, children = []) {
     const n = document.createElement(tag);
@@ -61,22 +102,22 @@
       'aria-label': '搜索药品',
       text: '⌕'
     });
-    searchIcon.addEventListener('click', searchDrug);
+    searchIcon.addEventListener('click', () => runAction(searchDrug));
     input.addEventListener('keydown', e => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        searchDrug();
+        runAction(searchDrug);
       }
     });
     searchWrap.append(input, searchIcon);
 
     const grid = el('div', { class: 'nh-grid' });
     const btnCheck = button('检查当前页', inspectCurrentPage);
-    const btnStart = button('开始 / 继续', () => startHarvest(false));
+    const btnStart = button('开始 / 继续', () => runAction(startHarvest));
     const btnPause = button('暂停', pauseHarvest, 'warn');
-    const btnExport = button('导出 CSV', exportCSV);
+    const btnExport = button('导出 CSV', () => runAction(exportCSV));
     const btnHelp = button('网页卡住？', showHelp, 'warn');
-    const btnLoad = button('读取已保存', loadSaved);
+    const btnLoad = button('读取已保存', () => runAction(loadSaved));
     [btnCheck, btnStart, btnPause, btnExport, btnHelp, btnLoad].forEach(b => grid.append(b));
 
     // 清理方式：二选一。默认导出后自动清除；手动模式会显示“立即清除”。
@@ -93,7 +134,7 @@
 
     const manualClear = el('button', { id: 'nh-manual-clear', class: 'nh-btn danger', text: '立即清除当前任务' });
     manualClear.style.display = 'none';
-    manualClear.addEventListener('click', () => clearTask({ preserveDisplay: false }));
+    manualClear.addEventListener('click', () => runAction(clearTask));
 
     cleanup.append(cleanupChoices, manualClear);
     cleanup.addEventListener('change', async e => {
@@ -101,11 +142,15 @@
       if (!['auto', 'manual'].includes(v)) return;
       state.cleanupMode = v;
       updateCleanupUI();
-      await chrome.storage.local.set({ [STORE_PREF]: { cleanupMode: v } });
+      try {
+        await chrome.storage.local.set({ [STORE_PREF]: { cleanupMode: v } });
+      } catch {
+        document.getElementById('nh-status').textContent = '状态：清理设置仅本页生效，未能保存';
+      }
     });
 
     const big = el('button', { id: 'nh-run-all', text: '▶ 一键全流程开始' });
-    big.addEventListener('click', runAll);
+    big.addEventListener('click', () => runAction(runAll));
 
     const status = el('div', { id: 'nh-status', text: '状态：等待操作' });
     const pwrap = el('div', { id: 'nh-progress-wrap' }, [
@@ -252,7 +297,7 @@
     const total = Number(totalText.match(/\d+/)?.[0] || 0);
     let pageSize = 10;
     const sizeBox = document.querySelector('.el-pagination__sizes');
-    const sm = sizeBox?.innerText?.match(/\d+/);
+    const sm = (sizeBox?.querySelector('input')?.value || sizeBox?.innerText)?.match(/\d+/);
     if (sm) pageSize = Number(sm[0]) || 10;
     const totalPages = total ? Math.ceil(total / pageSize) : 0;
     return { total, pageSize, totalPages };
@@ -267,64 +312,69 @@
     return false;
   }
 
-  async function saveState(lastPage) {
-    const payload = {
-      result: state.result,
-      signatures: [...state.pageSignatures]
-    };
+  function request(message) {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage(message, response => {
+        const error = chrome.runtime.lastError?.message || response?.error;
+        if (!response?.ok || error) reject(new Error(error || '无法确认操作结果'));
+        else resolve();
+      });
+    });
+  }
+
+  function revision() {
+    return state.meta?.revision ?? state.meta?.savedAt ?? null;
+  }
+
+  async function savePage(page, rows, signature, pagination, query, fresh) {
+    const result = fresh ? [] : state.result.slice();
+    const signatures = fresh ? [] : [...state.pageSignatures];
+    signatures.push(signature);
+    for (const { 产品名称, 生产单位 } of rows) result.push({ 产品名称, 生产单位 });
     const meta = {
-      lastPage,
-      total: state.total,
-      totalPages: state.totalPages,
-      pageSize: state.pageSize,
-      savedAt: Date.now()
+      ...pagination, query, lastPage: page, savedAt: Date.now(),
+      revision: crypto.getRandomValues(new Uint32Array(4)).join('-')
     };
-    await chrome.storage.local.set({ [STORE_DATA]: payload, [STORE_META]: meta });
+    // Commit in memory only after the two storage keys are saved together.
+    try {
+      await request({ type: 'SAVE_TASK', expected: revision(), data: { result, signatures }, meta });
+    } catch (err) {
+      throw new Error(`第 ${page} 页保存失败，已停止采集。${err.message}`);
+    }
+    state.result = result;
+    state.pageSignatures = new Set(signatures);
+    state.meta = meta;
   }
 
   async function loadSaved() {
     const all = await chrome.storage.local.get([STORE_DATA, STORE_META]);
     const data = all[STORE_DATA];
     const meta = all[STORE_META];
-    if (!data?.result?.length) {
+    state.meta = meta || null;
+    state.result = data?.result || [];
+    state.pageSignatures = new Set(data?.signatures || []);
+    if (!state.result.length) {
       status('没有已保存的数据');
       recordInfo('没有已保存数据', 'muted');
       return;
     }
-    state.result = data.result;
-    state.pageSignatures = new Set(data.signatures || []);
-    state.total = meta?.total || state.total;
-    state.totalPages = meta?.totalPages || state.totalPages;
-    state.pageSize = meta?.pageSize || state.pageSize;
     status(`已读取 ${state.result.length} 条，最后保存页：${meta?.lastPage || '?'}`);
     progress(meta?.lastPage || 0, meta?.totalPages || 0);
     updateLogSummary(`已保存 ${state.result.length} 条`);
     recordRow({ page: meta?.lastPage || '—', pageRows: '—', totalRows: state.result.length, stateText: '已读取保存', level: 'info' });
   }
 
-  async function resetTaskData() {
+  async function clearTask(auto = false) {
+    await request({ type: 'CLEAR_TASK', expected: revision() });
     state.result = [];
-    state.pageSignatures = new Set();
-    state.lastSignature = '';
-    state.total = 0;
-    state.totalPages = 0;
-    state.pageSize = 10;
-    state.currentTarget = 1;
-    await chrome.storage.local.remove([STORE_DATA, STORE_META]);
-  }
-
-  async function clearTask({ preserveDisplay = false, auto = false } = {}) {
-    if (state.running) {
-      state.paused = true;
-      state.running = false;
-    }
-    await resetTaskData();
-    if (!preserveDisplay) {
+    state.pageSignatures.clear();
+    state.meta = null;
+    if (!auto) {
       progress(0, 0);
       clearLogRows();
       status('当前任务已清除');
       recordInfo('任务已清除', 'muted');
-    } else if (auto) {
+    } else {
       status('CSV 已下载；当前任务已自动清除');
       updateLogSummary('已导出并自动清除');
       recordRow({ page: '✓', pageRows: '—', totalRows: '—', stateText: '任务已自动清除', level: 'done' });
@@ -367,7 +417,8 @@
       const type = (i.type || 'text').toLowerCase();
       if (!['text', 'search', ''].includes(type)) return false;
       const r = i.getBoundingClientRect();
-      return r.top >= 0 && r.top < 430 && r.width >= 150;
+      const top = r.top + window.scrollY;
+      return r.width >= 150 && ((r.top >= 0 && r.top < 430) || (top >= 0 && top < 430));
     });
 
     const score = i => {
@@ -412,11 +463,6 @@
   }
 
   async function searchDrug() {
-    if (state.running) {
-      status('采集正在运行，请先暂停或等待完成');
-      return false;
-    }
-
     const name = document.getElementById('nh-drug')?.value.trim();
     if (!name) {
       status('请输入药品名称');
@@ -435,6 +481,8 @@
 
     const oldSig = getSignature();
     const oldTotal = readPagination().total;
+    // A timed-out search may already have changed the input but left old rows visible.
+    if (name !== input.value.trim()) state.unconfirmedSignature = oldSig;
     const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
     nativeSetter?.call(input, name);
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -451,10 +499,11 @@
     recordInfo(`搜索：${name}`, 'info');
 
     // 给“回车搜索”一点时间；若页面没反应，再点击输入框右侧最近的搜索按钮。
-    let reacted = await waitUntil(() => {
+    const loading = () => [...document.querySelectorAll('.el-loading-mask')].some(visible);
+    const reacted = await waitUntil(() => {
       const p = readPagination();
       const sig = getSignature();
-      return (p.total > 0 && (p.total !== oldTotal || (sig && sig !== oldSig))) || document.querySelector('.el-loading-mask');
+      return (p.total > 0 && (p.total !== oldTotal || (sig && sig !== oldSig))) || loading();
     }, 1800, 180);
 
     if (!reacted) {
@@ -462,14 +511,21 @@
       if (searchBtn) searchBtn.click();
     }
 
-    const ok = await waitUntil(() => readPagination().total > 0 && getPageData().length > 0, 30000);
-    if (!ok) {
+    const ready = () => {
+      const sig = getSignature();
+      const current = input.isConnected ? input : findSiteSearchInput();
+      return current?.value.trim() === name && readPagination().total > 0 &&
+        sig && sig !== state.unconfirmedSignature && !loading();
+    };
+    const ok = await waitUntil(ready, 30000);
+    if (ok) await sleep(1800);
+    if (!ok || !ready()) {
       status('搜索结果等待超时，请手动确认页面');
       recordInfo('搜索等待超时', 'warn');
       return false;
     }
 
-    await sleep(1800);
+    state.unconfirmedSignature = null;
     closeSiteDropdowns();
     const p = readPagination();
     status(`搜索完成，共 ${p.total} 条`);
@@ -484,172 +540,130 @@
     if (!one) return false;
     const oldSig = getSignature();
     one.click();
-    const ok = await waitUntil(() => getCurrentPage() === 1 && (getSignature() !== oldSig || getCurrentPage() === 1), 25000);
+    const ok = await waitUntil(() => getCurrentPage() === 1 && getSignature() && getSignature() !== oldSig, 25000);
     if (ok) await sleep(1800);
     return ok;
   }
 
   async function runAll() {
-    if (state.running) {
-      status('任务正在运行');
-      return;
-    }
-
+    state.running = true;
     const name = document.getElementById('nh-drug')?.value.trim();
-    if (name) {
-      const ok = await searchDrug();
-      if (!ok) return;
-    }
-
-    // 一键全流程总是从全新任务开始，但不影响“导出后清理”的偏好设置。
-    await resetTaskData();
+    if (name && !(await searchDrug())) return;
     clearLogRows();
-    const first = await goFirstPage();
-    if (!first) {
-      status('无法回到第1页，请手动点击第1页后再试');
-      recordInfo('无法回到第1页', 'warn');
-      return;
-    }
+    // Replace the previous checkpoint only when page one is ready to save.
     await startHarvest(true);
   }
 
   function pauseHarvest() {
+    if (!state.running || state.stop) return;
     state.paused = true;
     status('已暂停；点击“开始 / 继续”恢复');
     updateLogSummary('已暂停');
     recordInfo('任务暂停', 'warn');
   }
 
-  async function waitWhilePaused() {
-    while (state.paused) await sleep(500);
-  }
-
   async function startHarvest(fromFresh = false) {
-    if (state.running) {
-      if (state.paused) {
-        state.paused = false;
-        status('继续运行');
-        updateLogSummary('继续采集');
-      }
-      return;
-    }
-
     state.running = true;
-    state.paused = false;
-
+    if (state.unconfirmedSignature === getSignature()) throw new Error('搜索结果尚未更新，请确认页面后重试');
+    if (!readPagination().total) throw new Error('没有检测到查询结果，请先搜索药品');
+    if (!(await goFirstPage())) throw new Error('无法进入第1页，请手动确认');
     const p = readPagination();
-    state.total = p.total;
-    state.pageSize = p.pageSize;
-    state.totalPages = p.totalPages;
-
-    if (!state.total || !state.totalPages) {
-      state.running = false;
-      status('没有检测到查询结果，请先搜索药品');
-      recordInfo('未检测到查询结果', 'warn');
-      return;
-    }
-
-    if (getCurrentPage() !== 1) {
-      const ok = await goFirstPage();
-      if (!ok) {
-        state.running = false;
-        status('请先手动点击第1页');
-        recordInfo('无法进入第1页', 'warn');
-        return;
+    const { total, totalPages, pageSize } = p;
+    let queryInput = findSiteSearchInput() || document.getElementById('nh-drug');
+    const query = queryInput.value.trim();
+    const saved = fromFresh || !state.result.length ? [] : [...state.pageSignatures];
+    const mismatch = '当前结果与已保存任务不符，请恢复原查询或用一键全流程重新开始';
+    if (!total || !totalPages) throw new Error('没有检测到查询结果，请先搜索药品');
+    if (!fromFresh && state.result.length) {
+      const meta = state.meta;
+      if (!saved.length || meta?.lastPage !== saved.length || saved.length > totalPages ||
+          meta.total !== total || meta.pageSize !== pageSize || meta.totalPages !== totalPages ||
+          (meta.query != null && meta.query !== query) ||
+          state.result.length !== Math.min(saved.length * pageSize, total)) {
+        throw new Error(mismatch);
       }
     }
 
-    if (fromFresh || state.result.length === 0) {
-      state.result = [];
-      state.pageSignatures = new Set();
-      const data = getPageData();
-      const sig = getSignature();
-      if (!data.length || !sig) {
-        state.running = false;
-        status('第1页没有读取到数据');
-        recordInfo('第1页读取失败', 'warn');
-        return;
+    function checkQuery() {
+      const current = readPagination();
+      if (!queryInput.isConnected) queryInput = findSiteSearchInput();
+      if (current.total !== total || current.pageSize !== pageSize || queryInput?.value.trim() !== query) {
+        throw new Error(mismatch);
       }
-      state.pageSignatures.add(sig);
-      state.lastSignature = sig;
-      data.forEach(x => state.result.push({ 产品名称: x.产品名称, 生产单位: x.生产单位 }));
-      await saveState(1);
-      progress(1, state.totalPages);
-      updateLogSummary(`1/${state.totalPages} 页 · ${state.result.length}/${state.total} 条`);
-      recordRow({ page: `1/${state.totalPages}`, pageRows: data.length, totalRows: state.result.length, stateText: '✓ 成功', level: 'ok' });
     }
 
-    status(`正在采集，共 ${state.totalPages} 页`);
-
-    for (let page = 2; page <= state.totalPages; page++) {
-      await waitWhilePaused();
-      if (!state.running) return;
-      state.currentTarget = page;
-
-      let success = false;
+    // Recheck each saved page in order, including for older checkpoints without a query.
+    let previous = '';
+    for (let page = 1; page <= totalPages; page++) {
+      if (state.paused || state.stop) await sleep(0);
+      checkQuery();
+      if (page > 1 && (getCurrentPage() !== page - 1 || getSignature() !== previous)) {
+        throw new Error('网页结果已切换，请确认查询后继续');
+      }
+      const expectedRows = Math.min(pageSize, total - (page - 1) * pageSize);
+      let rows, signature;
       for (let attempt = 1; attempt <= 4; attempt++) {
-        await waitWhilePaused();
-
-        if (getCurrentPage() === page && getSignature() === state.lastSignature) {
-          document.querySelector('.btn-prev')?.click();
-          await sleep(6500);
-        }
-
-        if (getCurrentPage() === page - 1) {
-          document.querySelector('.btn-next')?.click();
-        }
-
-        const ok = await waitUntil(() => {
-          const sig = getSignature();
-          return getCurrentPage() === page && sig && sig !== state.lastSignature;
-        }, 30000);
-
-        if (ok) {
-          await sleep(2200);
-          const data = getPageData();
-          const sig = getSignature();
-          if (data.length && sig !== state.lastSignature && !state.pageSignatures.has(sig)) {
-            state.pageSignatures.add(sig);
-            state.lastSignature = sig;
-            data.forEach(x => state.result.push({ 产品名称: x.产品名称, 生产单位: x.生产单位 }));
-            await saveState(page);
-            progress(page, state.totalPages);
-            status(`第 ${page}/${state.totalPages} 页成功，累计 ${state.result.length} 条`);
-            updateLogSummary(`${page}/${state.totalPages} 页 · ${state.result.length}/${state.total} 条`);
-            recordRow({ page: `${page}/${state.totalPages}`, pageRows: data.length, totalRows: state.result.length, stateText: '✓ 成功', level: 'ok' });
-            success = true;
-            break;
+        checkQuery();
+        if (page > 1) {
+          if (getCurrentPage() === page && getSignature() === previous) {
+            document.querySelector('.btn-prev')?.click();
+            await sleep(6500);
+            checkQuery();
           }
+          if (getCurrentPage() === page - 1 && getSignature() === previous) {
+            document.querySelector('.btn-next')?.click();
+          }
+          const ok = await waitUntil(() => {
+            const sig = getSignature();
+            return getCurrentPage() === page && sig && sig !== previous;
+          }, 30000);
+          if (ok) await sleep(2200);
         }
-
+        checkQuery();
+        rows = getPageData();
+        signature = getSignature();
+        if (getCurrentPage() === page && rows.length === expectedRows && signature && signature !== previous &&
+            (page <= saved.length || page === 1 || !state.pageSignatures.has(signature))) break;
+        if (page === 1 || attempt === 4) {
+          throw new Error(`第 ${page} 页未更新或条数不符，请检查网页后继续`);
+        }
         const waitSec = 20 * attempt;
         status(`第 ${page} 页未更新，${waitSec} 秒后重试…`);
         updateLogSummary(`第 ${page} 页等待重试`);
-        recordRow({ page: `${page}/${state.totalPages}`, pageRows: '—', totalRows: state.result.length, stateText: `! ${waitSec}s 重试`, level: 'warn' });
+        recordRow({ page: `${page}/${totalPages}`, pageRows: '—', totalRows: state.result.length, stateText: `! ${waitSec}s 重试`, level: 'warn' });
         await sleep(waitSec * 1000);
       }
 
-      if (!success) {
-        state.running = false;
-        await saveState(page - 1);
-        status(`第 ${page} 页连续失败，已停止；前面数据已保存`);
-        updateLogSummary(`停止在第 ${page} 页`);
-        recordRow({ page: `${page}/${state.totalPages}`, pageRows: '—', totalRows: state.result.length, stateText: '■ 已停止', level: 'error' });
-        return;
+      if (page <= saved.length) {
+        if (signature !== saved[page - 1] || rows.some((row, i) => {
+          const old = state.result[(page - 1) * pageSize + i];
+          return old?.产品名称 !== row.产品名称 || old?.生产单位 !== row.生产单位;
+        })) throw new Error(mismatch);
+        status(`已核对第 ${page}/${saved.length} 页，正在继续采集`);
+      } else {
+        await savePage(page, rows, signature, p, query, page === 1);
+        if (state.paused || state.stop) await sleep(0);
+        progress(page, totalPages);
+        status(page === 1 ? `正在采集，共 ${totalPages} 页` : `第 ${page}/${totalPages} 页成功，累计 ${state.result.length} 条`);
+        updateLogSummary(`${page}/${totalPages} 页 · ${state.result.length}/${total} 条`);
+        recordRow({ page: `${page}/${totalPages}`, pageRows: rows.length, totalRows: state.result.length, stateText: '✓ 成功', level: 'ok' });
       }
-
-      const delay = 6500 + Math.floor(Math.random() * 3500);
-      await sleep(delay);
+      previous = signature;
+      if (page > 1) await sleep(6500 + Math.floor(Math.random() * 3500));
     }
 
+    checkQuery();
+    if (getCurrentPage() !== totalPages || getSignature() !== previous || state.result.length !== total) {
+      throw new Error('结果已变化，未自动导出，请检查已保存的数据');
+    }
     state.running = false;
     status(`全部完成：${state.result.length} 条，正在导出 CSV`);
     updateLogSummary(`完成 · ${state.result.length} 条`);
-    recordRow({ page: `${state.totalPages}/${state.totalPages}`, pageRows: '—', totalRows: state.result.length, stateText: '★ 全部完成', level: 'done' });
-    await exportCSV({ fromAutoRun: true });
+    recordRow({ page: `${totalPages}/${totalPages}`, pageRows: '—', totalRows: state.result.length, stateText: '★ 全部完成', level: 'done' });
+    await exportCSV();
   }
 
-  async function exportCSV({ fromAutoRun = false } = {}) {
+  async function exportCSV() {
     if (!state.result.length) {
       await loadSaved();
     }
@@ -670,22 +684,27 @@
     const filename = (drug ? drug + '_' : '') + '药品生产单位数据.csv';
     const exportedCount = state.result.length;
 
-    chrome.runtime.sendMessage({ type: 'DOWNLOAD_CSV', csv, filename }, async res => {
-      if (res?.ok) {
-        status(`CSV 已下载：${filename}`);
-        updateLogSummary(`CSV 已下载 · ${exportedCount} 条`);
-        recordRow({ page: '✓', pageRows: '—', totalRows: exportedCount, stateText: 'CSV 已下载', level: 'done' });
-
-        if (state.cleanupMode === 'auto') {
-          await clearTask({ preserveDisplay: true, auto: true });
-        } else if (fromAutoRun) {
-          status(`CSV 已下载：${filename}；任务数据已保留`);
-        }
-      } else {
-        status('CSV 下载失败：' + (res?.error || '未知错误'));
-        recordInfo('CSV 下载失败', 'error');
+    status(`正在等待 CSV 下载确认：${exportedCount} 条`);
+    try {
+      await request({ type: 'DOWNLOAD_CSV', csv, filename });
+    } catch (err) {
+      status(`CSV 下载未确认：${err.message}；已保留数据，可重新导出`);
+      recordInfo('CSV 下载未确认', 'error');
+      return;
+    }
+    updateLogSummary(`CSV 已下载 · ${exportedCount} 条`);
+    recordRow({ page: '✓', pageRows: '—', totalRows: exportedCount, stateText: 'CSV 已下载', level: 'done' });
+    if (state.cleanupMode === 'auto' && state.meta?.lastPage === state.meta?.totalPages &&
+        state.meta?.total === exportedCount) {
+      try {
+        await clearTask(true);
+      } catch (err) {
+        status(`CSV 已下载；未自动清除：${err.message}`);
+        recordInfo('未自动清除', 'warn');
       }
-    });
+    } else {
+      status(`CSV 已下载：${filename}；任务数据已保留`);
+    }
   }
 
   function showHelp() {
@@ -694,6 +713,14 @@
   }
 
   buildUI();
-  loadPreferences().catch(() => {});
-  loadSaved().catch(() => {});
+  runAction(async () => {
+    try {
+      await loadPreferences();
+    } catch {
+      state.cleanupMode = 'manual';
+      updateCleanupUI();
+      recordInfo('无法读取清理设置，改为手动清除', 'warn');
+    }
+    await loadSaved();
+  });
 })();
