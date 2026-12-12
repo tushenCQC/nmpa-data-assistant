@@ -36,6 +36,8 @@
 
 重新打开同一查询，点击「读取已保存」和「开始 / 继续」。扩展会逐页核对先前采集的内容，再继续采集。「一键全流程开始」会开启新任务。如果查询结果发生变化，请先导出已保存的数据。
 
+扩展会等表格加载完成、行数和内容稳定后再保存。如果发现重复的批准文号，会停止采集并保留上次保存的进度。请核对网页后再继续。产品名称或生产单位相同的记录不会因此合并。
+
 扩展把进度保存在浏览器本地。暂停时导出部分数据会保留进度。默认在采集全部完成且 Edge 确认 CSV 下载成功后清理缓存。取消下载、下载失败或长时间未收到确认时，可以点击「导出 CSV」重试。选择「保留，手动清除」可在导出后继续保留数据。
 
 更新已经加载的扩展时，把新版文件放回原目录，在 `edge://extensions` 点击「重新加载」，再刷新药品结果页。
@@ -57,6 +59,8 @@ This Microsoft Edge extension adds a panel to the National Medical Products Admi
 ### Resume an interrupted task
 
 Open the same query, click **读取已保存** (Load saved results), then **开始 / 继续** (Start or resume). The extension checks the pages already collected before moving on. **一键全流程开始** (Run all) starts a new task. If the results have changed, export the saved rows first.
+
+The extension waits for the table to finish loading and the rows to stabilize. If it detects a repeated approval number, collection stops and the previous checkpoint remains available. Check the website before resuming. Rows that share a product name or manufacturer are kept separately.
 
 Progress is stored locally in the browser. Exporting partial results while paused keeps the checkpoint. By default, the extension clears the cache once all pages have been collected and Edge confirms the CSV download finished. If the download is canceled, fails, or times out, use **导出 CSV** (Export CSV) to try again. Choose manual cleanup to keep the data after export.
 

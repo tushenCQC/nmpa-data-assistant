@@ -284,8 +284,31 @@
     }).filter(x => x.产品名称);
   }
 
-  function getSignature() {
-    return getPageData().map(x => [x.批准文号, x.产品名称, x.生产单位, x.本位码].join('|')).join('||');
+  function getSignature(rows = getPageData()) {
+    return rows.map(x => [x.批准文号, x.产品名称, x.生产单位, x.本位码].join('|')).join('||');
+  }
+
+  function resultsLoading() {
+    // A fixed, full-screen Element UI mask can have a null offsetParent.
+    return [...document.querySelectorAll('.el-loading-mask')].some(mask =>
+      mask.getClientRects().length && getComputedStyle(mask).visibility !== 'hidden');
+  }
+
+  async function waitForStablePage(page, previous, expectedRows) {
+    let signature = '';
+    let since = 0;
+    let rows;
+    const stable = await waitUntil(() => {
+      rows = !resultsLoading() && getCurrentPage() === page ? getPageData() : [];
+      const next = rows.length === expectedRows ? getSignature(rows) : '';
+      if (next !== signature) {
+        signature = next;
+        since = Date.now();
+      }
+      return signature && signature !== previous && Date.now() - since >= 2200;
+    }, 30000, 400);
+    if (resultsLoading()) throw new Error(`第 ${page} 页仍在加载，请等待网页完成后继续`);
+    return stable ? { rows, signature } : null;
   }
 
   function getCurrentPage() {
@@ -479,10 +502,14 @@
       return false;
     }
 
+    if (resultsLoading()) {
+      status('当前结果仍在加载，请稍后再搜索');
+      return false;
+    }
     const oldSig = getSignature();
     const oldTotal = readPagination().total;
-    // A timed-out search may already have changed the input but left old rows visible.
-    if (name !== input.value.trim()) state.unconfirmedSignature = oldSig;
+    // The site's input may already contain the new query while rows are still stale.
+    state.unconfirmedSignature = oldSig;
     const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
     nativeSetter?.call(input, name);
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -499,23 +526,22 @@
     recordInfo(`搜索：${name}`, 'info');
 
     // 给“回车搜索”一点时间；若页面没反应，再点击输入框右侧最近的搜索按钮。
-    const loading = () => [...document.querySelectorAll('.el-loading-mask')].some(visible);
-    const reacted = await waitUntil(() => {
-      const p = readPagination();
-      const sig = getSignature();
-      return (p.total > 0 && (p.total !== oldTotal || (sig && sig !== oldSig))) || loading();
-    }, 1800, 180);
+    let sawLoading = false;
+    const reacted = () => {
+      if (resultsLoading()) sawLoading = true;
+      return sawLoading || (readPagination().total > 0 &&
+        (readPagination().total !== oldTotal || (getSignature() && getSignature() !== oldSig)));
+    };
 
-    if (!reacted) {
+    if (!(await waitUntil(reacted, 1800, 180))) {
       const searchBtn = findNearestSearchButton(input);
       if (searchBtn) searchBtn.click();
     }
 
     const ready = () => {
-      const sig = getSignature();
       const current = input.isConnected ? input : findSiteSearchInput();
-      return current?.value.trim() === name && readPagination().total > 0 &&
-        sig && sig !== state.unconfirmedSignature && !loading();
+      return reacted() && !resultsLoading() && current?.value.trim() === name &&
+        readPagination().total > 0 && getSignature();
     };
     const ok = await waitUntil(ready, 30000);
     if (ok) await sleep(1800);
@@ -540,7 +566,7 @@
     if (!one) return false;
     const oldSig = getSignature();
     one.click();
-    const ok = await waitUntil(() => getCurrentPage() === 1 && getSignature() && getSignature() !== oldSig, 25000);
+    const ok = await waitUntil(() => !resultsLoading() && getCurrentPage() === 1 && getSignature() && getSignature() !== oldSig, 25000);
     if (ok) await sleep(1800);
     return ok;
   }
@@ -564,6 +590,7 @@
 
   async function startHarvest(fromFresh = false) {
     state.running = true;
+    if (!(await waitUntil(() => !resultsLoading()))) throw new Error('结果仍在加载，请等待网页完成后继续');
     if (state.unconfirmedSignature === getSignature()) throw new Error('搜索结果尚未更新，请确认页面后重试');
     if (!readPagination().total) throw new Error('没有检测到查询结果，请先搜索药品');
     if (!(await goFirstPage())) throw new Error('无法进入第1页，请手动确认');
@@ -593,11 +620,12 @@
     }
 
     // Recheck each saved page in order, including for older checkpoints without a query.
+    const approvals = new Set();
     let previous = '';
     for (let page = 1; page <= totalPages; page++) {
       if (state.paused || state.stop) await sleep(0);
       checkQuery();
-      if (page > 1 && (getCurrentPage() !== page - 1 || getSignature() !== previous)) {
+      if (page > 1 && (resultsLoading() || getCurrentPage() !== page - 1 || getSignature() !== previous)) {
         throw new Error('网页结果已切换，请确认查询后继续');
       }
       const expectedRows = Math.min(pageSize, total - (page - 1) * pageSize);
@@ -613,17 +641,13 @@
           if (getCurrentPage() === page - 1 && getSignature() === previous) {
             document.querySelector('.btn-next')?.click();
           }
-          const ok = await waitUntil(() => {
-            const sig = getSignature();
-            return getCurrentPage() === page && sig && sig !== previous;
-          }, 30000);
-          if (ok) await sleep(2200);
         }
+        const stable = await waitForStablePage(page, previous, expectedRows);
         checkQuery();
-        rows = getPageData();
-        signature = getSignature();
-        if (getCurrentPage() === page && rows.length === expectedRows && signature && signature !== previous &&
-            (page <= saved.length || page === 1 || !state.pageSignatures.has(signature))) break;
+        if (stable && (page <= saved.length || page === 1 || !state.pageSignatures.has(stable.signature))) {
+          ({ rows, signature } = stable);
+          break;
+        }
         if (page === 1 || attempt === 4) {
           throw new Error(`第 ${page} 页未更新或条数不符，请检查网页后继续`);
         }
@@ -634,6 +658,13 @@
         await sleep(waitSec * 1000);
       }
 
+      for (const row of rows) {
+        // Names and manufacturers may repeat. Missing numbers cannot establish identity.
+        const approval = row.批准文号.normalize('NFKC').replace(/\s/g, '').toUpperCase();
+        if (!/\d/.test(approval) || /^0+$/.test(approval)) continue;
+        if (approvals.has(approval)) throw new Error(`第 ${page} 页批准文号重复，请核对网页后继续`);
+        approvals.add(approval);
+      }
       if (page <= saved.length) {
         if (signature !== saved[page - 1] || rows.some((row, i) => {
           const old = state.result[(page - 1) * pageSize + i];
@@ -653,7 +684,7 @@
     }
 
     checkQuery();
-    if (getCurrentPage() !== totalPages || getSignature() !== previous || state.result.length !== total) {
+    if (resultsLoading() || getCurrentPage() !== totalPages || getSignature() !== previous || state.result.length !== total) {
       throw new Error('结果已变化，未自动导出，请检查已保存的数据');
     }
     state.running = false;
@@ -680,7 +711,7 @@
       csv += `"${n}","${c}"\n`;
     }
 
-    const drug = document.getElementById('nh-drug')?.value.trim();
+    const drug = state.meta?.query?.trim();
     const filename = (drug ? drug + '_' : '') + '药品生产单位数据.csv';
     const exportedCount = state.result.length;
 
