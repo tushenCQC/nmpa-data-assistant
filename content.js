@@ -13,6 +13,7 @@
     wake: null,
     meta: null,
     unconfirmedSignature: null,
+    confirmedSearch: null,
     result: [],
     pageSignatures: new Set(),
     cleanupMode: 'auto'
@@ -300,7 +301,9 @@
     let rows;
     const stable = await waitUntil(() => {
       rows = !resultsLoading() && getCurrentPage() === page ? getPageData() : [];
-      const next = rows.length === expectedRows ? getSignature(rows) : '';
+      // During a search, the new result count is not known in advance.
+      const count = expectedRows ?? firstPageCount();
+      const next = rows.length === count ? getSignature(rows) : '';
       if (next !== signature) {
         signature = next;
         since = Date.now();
@@ -324,6 +327,11 @@
     if (sm) pageSize = Number(sm[0]) || 10;
     const totalPages = total ? Math.ceil(total / pageSize) : 0;
     return { total, pageSize, totalPages };
+  }
+
+  function firstPageCount() {
+    const { total, pageSize } = readPagination();
+    return Math.min(total, pageSize);
   }
 
   async function waitUntil(check, timeout = 30000, every = 500) {
@@ -408,7 +416,13 @@
     const data = getPageData();
     const p = readPagination();
     const cp = getCurrentPage();
-    status(`当前第 ${cp || '?'} 页；本页 ${data.length} 条；网页共 ${p.total || '?'} 条`);
+    if (!state.busy && !resultsLoading() && cp === 1 && data.length && data.length === firstPageCount() &&
+        state.unconfirmedSignature === getSignature(data)) {
+      state.unconfirmedSignature = null;
+      status('请核对官网结果，确认无误后点击“开始 / 继续”');
+    } else {
+      status(`当前第 ${cp || '?'} 页；本页 ${data.length} 条；网页共 ${p.total || '?'} 条`);
+    }
     updateLogSummary(`当前 ${cp || '?'} / ${p.totalPages || '?'} 页`);
     recordRow({ page: cp || '—', pageRows: data.length, totalRows: p.total || '—', stateText: '检查完成', level: 'info' });
   }
@@ -485,7 +499,7 @@
     return scored[0]?.b || null;
   }
 
-  async function searchDrug() {
+  async function searchDrug(reuseConfirmed = false) {
     const name = document.getElementById('nh-drug')?.value.trim();
     if (!name) {
       status('请输入药品名称');
@@ -507,8 +521,14 @@
       return false;
     }
     const oldSig = getSignature();
-    const oldTotal = readPagination().total;
+    const { total: oldTotal, pageSize } = readPagination();
+    const confirmed = state.confirmedSearch;
+    if (reuseConfirmed && confirmed?.query === name && input.value.trim() === name &&
+        getCurrentPage() === 1 && confirmed.signature === oldSig &&
+        confirmed.total === oldTotal && confirmed.pageSize === pageSize) return true;
+
     // The site's input may already contain the new query while rows are still stale.
+    state.confirmedSearch = null;
     state.unconfirmedSignature = oldSig;
     const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
     nativeSetter?.call(input, name);
@@ -525,35 +545,25 @@
     updateLogSummary(`搜索 ${name}`);
     recordInfo(`搜索：${name}`, 'info');
 
-    // 给“回车搜索”一点时间；若页面没反应，再点击输入框右侧最近的搜索按钮。
-    let sawLoading = false;
-    const reacted = () => {
-      if (resultsLoading()) sawLoading = true;
-      return sawLoading || (readPagination().total > 0 &&
-        (readPagination().total !== oldTotal || (getSignature() && getSignature() !== oldSig)));
-    };
-
+    // A loader or count change suppresses the fallback click, never proves success.
+    const reacted = () => resultsLoading() || readPagination().total !== oldTotal || getSignature() !== oldSig;
     if (!(await waitUntil(reacted, 1800, 180))) {
       const searchBtn = findNearestSearchButton(input);
       if (searchBtn) searchBtn.click();
     }
 
-    const ready = () => {
-      const current = input.isConnected ? input : findSiteSearchInput();
-      return reacted() && !resultsLoading() && current?.value.trim() === name &&
-        readPagination().total > 0 && getSignature();
-    };
-    const ok = await waitUntil(ready, 30000);
-    if (ok) await sleep(1800);
-    if (!ok || !ready()) {
-      status('搜索结果等待超时，请手动确认页面');
-      recordInfo('搜索等待超时', 'warn');
+    const stable = await waitForStablePage(1, oldSig);
+    const current = input.isConnected ? input : findSiteSearchInput();
+    if (!stable || current?.value.trim() !== name) {
+      status('搜索结果等待超时，请在官网手动核对，再点“检查当前页”和“开始 / 继续”');
+      recordInfo('未确认新结果，已停止', 'warn');
       return false;
     }
 
     state.unconfirmedSignature = null;
     closeSiteDropdowns();
     const p = readPagination();
+    state.confirmedSearch = { query: name, signature: stable.signature, total: p.total, pageSize: p.pageSize };
     status(`搜索完成，共 ${p.total} 条`);
     updateLogSummary(`找到 ${p.total} 条`);
     recordRow({ page: getCurrentPage() || 1, pageRows: getPageData().length, totalRows: p.total, stateText: '搜索完成', level: 'done' });
@@ -574,10 +584,10 @@
   async function runAll() {
     state.running = true;
     const name = document.getElementById('nh-drug')?.value.trim();
-    if (name && !(await searchDrug())) return;
+    if (name && !(await searchDrug(true))) return;
     clearLogRows();
     // Replace the previous checkpoint only when page one is ready to save.
-    await startHarvest(true);
+    await startHarvest(true, name ? state.confirmedSearch : null);
   }
 
   function pauseHarvest() {
@@ -588,10 +598,12 @@
     recordInfo('任务暂停', 'warn');
   }
 
-  async function startHarvest(fromFresh = false) {
+  async function startHarvest(fromFresh = false, search = null) {
     state.running = true;
     if (!(await waitUntil(() => !resultsLoading()))) throw new Error('结果仍在加载，请等待网页完成后继续');
-    if (state.unconfirmedSignature === getSignature()) throw new Error('搜索结果尚未更新，请确认页面后重试');
+    if (state.unconfirmedSignature === getSignature()) {
+      throw new Error('搜索结果尚未更新，请在官网手动核对，再点“检查当前页”和“开始 / 继续”');
+    }
     if (!readPagination().total) throw new Error('没有检测到查询结果，请先搜索药品');
     if (!(await goFirstPage())) throw new Error('无法进入第1页，请手动确认');
     const p = readPagination();
@@ -600,6 +612,9 @@
     const query = queryInput.value.trim();
     const saved = fromFresh || !state.result.length ? [] : [...state.pageSignatures];
     const mismatch = '当前结果与已保存任务不符，请恢复原查询或用一键全流程重新开始';
+    if (search && (search.query !== query || search.total !== total || search.pageSize !== pageSize)) {
+      throw new Error('搜索结果已变化，请核对网页');
+    }
     if (!total || !totalPages) throw new Error('没有检测到查询结果，请先搜索药品');
     if (!fromFresh && state.result.length) {
       const meta = state.meta;
@@ -658,6 +673,7 @@
         await sleep(waitSec * 1000);
       }
 
+      if (page === 1 && search && search.signature !== signature) throw new Error('搜索结果已变化，请核对网页');
       for (const row of rows) {
         // Names and manufacturers may repeat. Missing numbers cannot establish identity.
         const approval = row.批准文号.normalize('NFKC').replace(/\s/g, '').toUpperCase();

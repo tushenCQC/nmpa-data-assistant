@@ -32,6 +32,8 @@
 4. 在助手的搜索框输入药品名称并回车。出现结果后，点击「一键全流程开始」。也可以用「检查当前页」「开始 / 继续」「暂停」分步操作。
 5. 完成后打开下载的 UTF-8 CSV。列名为「产品名称」和「生产单位」。
 
+如果搜索后表格没有变化，助手会暂停，避免把旧结果当作新结果。请在官网核对查询词和表格，确认无误后点击「检查当前页」，再点击「开始 / 继续」。
+
 ### 中断后继续
 
 重新打开同一查询，点击「读取已保存」和「开始 / 继续」。扩展会逐页核对先前采集的内容，再继续采集。「一键全流程开始」会开启新任务。如果查询结果发生变化，请先导出已保存的数据。
@@ -55,6 +57,8 @@ This Microsoft Edge extension adds a panel to the National Medical Products Admi
 3. Open the NMPA drug search results page. Refresh it if it was open before you loaded the extension. [NMPA Data Search](https://datasearch.nmpa.gov.cn/)
 4. Enter a medicine name in the assistant's search box and press Enter. Once results appear, click **一键全流程开始** (Run all). You can also inspect the current page, start or resume collection, and pause it from the panel.
 5. Open the downloaded UTF-8 CSV. Its two columns are product name and manufacturer.
+
+If a search leaves the table unchanged, the assistant stops to avoid collecting stale rows. Verify the query and results on the website, then click **检查当前页** (Check current page) followed by **开始 / 继续** (Start or resume).
 
 ### Resume an interrupted task
 
